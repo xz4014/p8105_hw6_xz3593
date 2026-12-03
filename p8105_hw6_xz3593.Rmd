@@ -9,3 +9,85 @@ output: github_document
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
+
+## Problem1
+```{r import-homicides}
+homicides_raw <- readr::read_csv("data/homicide-data.csv", show_col_types = FALSE)
+
+dplyr::glimpse(homicides_raw)
+```
+
+```{r clean-homicides}
+homicides <- homicides_raw |>
+  dplyr::mutate(
+    city_state = paste(city, state, sep = ", "),
+    solve = as.integer(disposition == "Closed by arrest"),
+    victim_age = as.numeric(dplyr::na_if(as.character(victim_age), "Unknown"))
+  ) |>
+  dplyr::filter(
+    !city_state %in% c("Dallas, TX", "Phoenix, AZ", "Kansas City, MO", "Tulsa, AL"),
+    victim_race %in% c("White", "Black")
+  )
+
+dplyr::count(homicides, solve)
+```
+
+```{r baltimore-model}
+baltimore <- homicides |>
+  dplyr::filter(city_state == "Baltimore, MD") |>
+  dplyr::mutate(victim_sex = factor(victim_sex, levels = c("Female", "Male")))
+
+baltimore_fit <- glm( solve ~ victim_age + victim_sex + victim_race, data = baltimore, family = binomial())
+
+baltimore_or <- baltimore_fit |>
+  broom::tidy(conf.int = TRUE, exponentiate = TRUE) |>
+  dplyr::filter(term == "victim_sexMale") |>
+  dplyr::select(term, estimate, conf.low, conf.high)
+
+baltimore_or
+```
+
+In Baltimore, after adjusting for victim age and race, the odds of solving a homicide with a male victim were `r sprintf("%.3f", dplyr::pull(baltimore_or, estimate))` times the odds for a homicide with a female victim (95% CI `r sprintf("%.3f", dplyr::pull(baltimore_or, conf.low))` to `r sprintf("%.3f", dplyr::pull(baltimore_or, conf.high))`).
+
+```{r city-models}
+city_or <- homicides |>
+  dplyr::mutate(
+    victim_sex = factor(victim_sex, levels = c("Female", "Male"))
+  ) |>
+  tidyr::nest(data = -city_state) |>
+  dplyr::mutate(
+    fit = purrr::map(data, \(city_data) glm(solve ~ victim_age + victim_sex + victim_race, data = city_data, family = binomial())
+    ),
+    results = purrr::map(fit,\(model) broom::tidy(model, conf.int = TRUE, exponentiate = TRUE))
+  ) |>
+  tidyr::unnest(results) |>
+  dplyr::filter(term == "victim_sexMale") |>
+  dplyr::select(city_state, estimate, conf.low, conf.high)
+
+city_or
+```
+
+```{r city-or-plot, fig.width=8, fig.height=10}
+city_or |>
+  ggplot2::ggplot(
+    ggplot2::aes(x = estimate, y = reorder(city_state, -estimate))
+  ) +
+  ggplot2::geom_vline(xintercept = 1, linetype = "dashed", color = "lightblue") +
+  ggplot2::geom_errorbar(
+    ggplot2::aes(xmin = conf.low, xmax = conf.high),
+    orientation = "y",
+    width = 0.2
+  ) +
+  ggplot2::geom_point(color = "pink", size = 2) +
+  ggplot2::scale_x_log10(breaks = c(0.125, 0.25, 0.5, 1, 2, 4)) +
+  ggplot2::labs(
+    title = "Adjusted odds of solving homicides by city",
+    subtitle = "Male vs. female victims, adjusted for age and race",
+    x = "Adjusted odds ratio (log scale)",
+    y = NULL
+  ) +
+  ggplot2::theme_minimal(base_size = 11)
+```
+
+Most cities had adjusted odds ratios below 1, suggesting lower odds of solving homicides with male victims after adjusting for victim age and race. New York had the lowest estimated odds ratio, and its 95% confidence interval was entirely below 1. Albuquerque had the highest estimate, but its confidence interval was wide and included 1.
+
