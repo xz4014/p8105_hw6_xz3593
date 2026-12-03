@@ -188,4 +188,107 @@ weather_ci
 
 Using the 2.5th and 97.5th percentiles from 5,000 bootstrap samples, the 95% confidence interval for $R^2$ was `r weather_ci |> dplyr::filter(statistic == "r_squared") |> with(sprintf("(%.4f, %.4f)", lower, upper))`, and the 95% confidence interval for $\hat\beta_1 / \hat\beta_2$ was `r weather_ci |> dplyr::filter(statistic == "beta_ratio") |> with(sprintf("(%.2f, %.2f)", lower, upper))`.
 
+## Problem3
+
+
+```{r clean-birthweight}
+birthweight <- readr::read_csv("data/birthweight.csv",show_col_types = FALSE) |>
+  dplyr::mutate(
+    babysex = factor(babysex, levels = c(1, 2), labels = c("Male", "Female")),
+    frace = factor(
+      frace,
+      levels = c(1, 2, 3, 4, 8, 9),
+      labels = c("White", "Black", "Asian", "Puerto Rican", "Other", "Unknown")
+    ),
+    malform = factor(malform, levels = c(0, 1), labels = c("Absent", "Present")),
+    mrace = factor(
+      mrace,
+      levels = c(1, 2, 3, 4, 8),
+      labels = c("White", "Black", "Asian", "Puerto Rican", "Other")
+    )
+  )
+
+dplyr::glimpse(birthweight)
+sum(is.na(birthweight))
+```
+
+I chose predictors based on how they might relate to birthweight. I included head circumference and length as measures of infant size at birth, along with gestational age and infant sex. I also included pre-pregnancy BMI, pregnancy weight gain, and smoking during pregnancy as maternal characteristics that might be associated with birthweight. I fit a linear regression with main effects for these predictors.
+
+
+```{r proposed-birthweight-model}
+birthweight_fit <- lm(
+  bwt ~ bhead + blength + gaweeks + babysex + ppbmi + wtgain + smoken,
+  data = birthweight
+)
+
+broom::tidy(birthweight_fit)
+```
+
+```{r birthweight-residual-plot, fig.width=7, fig.height=4.5}
+birthweight |>
+  modelr::add_predictions(birthweight_fit) |>
+  modelr::add_residuals(birthweight_fit) |>
+  ggplot2::ggplot(ggplot2::aes(x = pred, y = resid)) +
+  ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = "pink") +
+  ggplot2::geom_point(alpha = 0.25, size = 1, color = "lightblue") +
+  ggplot2::labs(
+    title = "Residuals vs. fitted birthweight",
+    x = "Fitted birthweight(g)",
+    y = "Residual(g)"
+  ) +
+  ggplot2::theme_minimal(base_size = 12)
+```
+
+Residuals were roughly centered around zero where most fitted values fell. Several observations with very low fitted values had large positive residuals, indicating that the model substantially underestimated their birthweights.
+
+```{r birthweight-cross-validation}
+set.seed(123)
+test_rmse <- function(formula, train, test) {
+  fit <- lm(formula, data = as.data.frame(train))
+  modelr::rmse(fit, data = as.data.frame(test))
+}
+
+birthweight_cv <- modelr::crossv_mc(birthweight, n = 100, test = 0.2) |>
+  dplyr::mutate(
+    proposed = purrr::map2_dbl(train, test, \(tr, te) test_rmse(formula(birthweight_fit), tr, te)),
+    length_age = purrr::map2_dbl(train, test, \(tr, te) test_rmse(bwt ~ blength + gaweeks, tr, te)),
+    interactions = purrr::map2_dbl(train, test, \(tr, te) test_rmse(bwt ~ bhead * blength * babysex, tr, te)
+    )
+  )
+birthweight_cv |>
+  dplyr::select(proposed, length_age, interactions)
+```
+
+```{r birthweight-rmse-comparison, fig.width=7, fig.height=4}
+birthweight_rmse <- birthweight_cv |>
+  tidyr::pivot_longer(
+    cols = c(proposed, length_age, interactions),
+    names_to = "model",
+    values_to = "rmse"
+  ) |>
+  dplyr::mutate(
+    model = factor(
+      model,
+      levels = c("proposed", "interactions", "length_age"),
+      labels = c("Proposed model", "Interaction model", "Length + gestational age")
+    )
+  )
+birthweight_rmse |>
+  dplyr::group_by(model) |>
+  dplyr::summarise(mean_rmse = mean(rmse), .groups = "drop") |>
+  knitr::kable(digits = 1, col.names = c("Model", "Mean test RMSE(g)"))
+
+birthweight_rmse |>
+  ggplot2::ggplot(ggplot2::aes(x = model, y = rmse)) +
+  ggplot2::geom_boxplot(fill = "lightblue", width = 0.55) +
+  ggplot2::labs(
+    title = "Cross-validated prediction error by model",
+    x = NULL,
+    y = "Test RMSE (g)"
+  ) +
+  ggplot2::theme_minimal(base_size = 11)
+```
+
+Across 100 random train–test splits, the proposed model had the lowest mean test RMSE(282.9 g), followed by the interaction model(288.4 g) and the model using birth length and gestational age(330.7 g). The proposed model performed slightly better than the interaction model and had a larger improvement over the length-and-gestational-age model.
+
 
