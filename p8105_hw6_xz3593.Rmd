@@ -1,0 +1,11 @@
+---
+title: "Homework6"
+author: "Xinying Zou"
+date: "2026-12-01"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
