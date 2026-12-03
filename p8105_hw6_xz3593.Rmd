@@ -91,3 +91,101 @@ city_or |>
 
 Most cities had adjusted odds ratios below 1, suggesting lower odds of solving homicides with male victims after adjusting for victim age and race. New York had the lowest estimated odds ratio, and its 95% confidence interval was entirely below 1. Albuquerque had the highest estimate, but its confidence interval was wide and included 1.
 
+## Problem2
+
+```{r load-weather}
+library(p8105.datasets)
+data("weather_df")
+
+weather <- weather_df |>
+  dplyr::select(tmax, tmin, prcp)
+dplyr::glimpse(weather)
+colSums(is.na(weather))
+```
+
+```{r weather-model}
+weather_complete <- weather |>
+  tidyr::drop_na(tmax, tmin, prcp)
+
+weather_fit <- lm(tmax ~ tmin + prcp, data = weather_complete)
+
+get_weather_stats <- function(model) {
+  r_squared <- broom::glance(model) |>
+    dplyr::pull(r.squared)
+
+  broom::tidy(model) |>
+    dplyr::filter(term %in% c("tmin", "prcp")) |>
+    dplyr::select(term, estimate) |>
+    tidyr::pivot_wider(names_from = term, values_from = estimate) |>
+    dplyr::transmute(r_squared = .env$r_squared, beta_ratio = tmin / prcp)
+}
+get_weather_stats(weather_fit)
+```
+
+```{r one-weather-bootstrap}
+bootstrap_weather <- function(data) {
+  n <- nrow(data)
+  sampled_rows <- sample.int(n, size = n, replace = TRUE)
+  bootstrap_data <- dplyr::slice(data, sampled_rows)
+  bootstrap_fit <- lm(tmax ~ tmin + prcp, data = bootstrap_data)
+  get_weather_stats(bootstrap_fit)
+}
+
+set.seed(123)
+bootstrap_weather(weather_complete)
+```
+
+```{r bootstrap-weather-5000}
+set.seed(123)
+weather_boot <- seq_len(5000) |>
+  purrr::map(\(i) bootstrap_weather(weather_complete)) |>
+  purrr::list_rbind()
+
+dim(weather_boot)
+colSums(!is.finite(as.matrix(weather_boot)))
+```
+
+```{r weather-bootstrap-distributions, fig.width=8, fig.height=4}
+weather_boot |>
+  tidyr::pivot_longer(
+    cols = c(r_squared, beta_ratio),
+    names_to = "statistic",
+    values_to = "estimate"
+  ) |>
+  ggplot2::ggplot(ggplot2::aes(x = estimate)) +
+  ggplot2::geom_histogram(bins = 35, fill = "lightblue", color = "white") +
+  ggplot2::facet_wrap(
+    ggplot2::vars(statistic),
+    scales = "free_x",
+    labeller = ggplot2::as_labeller(c(r_squared = "R-squared", beta_ratio = "Coefficient ratio (tmin / prcp)"))
+  ) +
+  ggplot2::labs(
+    title = "Bootstrap distributions for the weather regression",
+    x = "Bootstrap estimate",
+    y = "Count"
+  ) +
+  ggplot2::theme_minimal(base_size = 12)
+```
+
+The bootstrap distribution of R^2 is roughly bell-shaped and centered around 0.941, with a slightly longer left tail. The coefficient ratio is centered around −180 and is more clearly left-skewed, with a tail extending toward more negative values.
+
+```{r weather-bootstrap-ci}
+weather_ci <- weather_boot |>
+  tidyr::pivot_longer(
+    cols = c(r_squared, beta_ratio),
+    names_to = "statistic",
+    values_to = "estimate"
+  ) |>
+  dplyr::group_by(statistic) |>
+  dplyr::summarise(
+    lower = quantile(estimate, 0.025),
+    upper = quantile(estimate, 0.975),
+    .groups = "drop"
+  )
+
+weather_ci
+```
+
+Using the 2.5th and 97.5th percentiles from 5,000 bootstrap samples, the 95% confidence interval for $R^2$ was `r weather_ci |> dplyr::filter(statistic == "r_squared") |> with(sprintf("(%.4f, %.4f)", lower, upper))`, and the 95% confidence interval for $\hat\beta_1 / \hat\beta_2$ was `r weather_ci |> dplyr::filter(statistic == "beta_ratio") |> with(sprintf("(%.2f, %.2f)", lower, upper))`.
+
+
